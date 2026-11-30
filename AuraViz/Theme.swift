@@ -34,7 +34,8 @@ enum VisualMode: String, CaseIterable, Identifiable, Codable {
 
     /// What each mode does with the drums, tuned so its signature effect
     /// leads: Circle kicks a shockwave, snares flare the rim and hats twinkle
-    /// the LED ring; Waves lifts its low, mid and high layers; Bars bounce on
+    /// the LED ring; Waves swells a slow tide on kicks, warms its middle
+    /// ribbons on snares and sparkles its dust on hats; Bars bounce on
     /// kicks, gloss on snares and glint their caps on hats; Tunnel punches its
     /// corridor on kicks, lights its rails on snares and sparks its corners on hats; Beat
     /// shakes its image harder on kicks, brightens its color flood on snares
@@ -43,7 +44,7 @@ enum VisualMode: String, CaseIterable, Identifiable, Codable {
     var defaultDrumReactivity: DrumReactivity {
         switch self {
         case .circle: return DrumReactivity(kick: 1, snare: 0.8, hat: 0.7)
-        case .waves: return DrumReactivity(kick: 0.8, snare: 0.6, hat: 0.8)
+        case .waves: return DrumReactivity(kick: 0.65, snare: 0.4, hat: 0.65)
         case .y2k: return DrumReactivity(kick: 0.7, snare: 0.7, hat: 0.8)
         case .tunnel: return DrumReactivity(kick: 1, snare: 0.7, hat: 0.6)
         case .beat: return DrumReactivity(kick: 1, snare: 0.7, hat: 0.5)
