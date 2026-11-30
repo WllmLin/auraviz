@@ -11,15 +11,20 @@ struct Y2KBarVisualizerView: View {
     var beatReactivity: Double = 0
     /// Kicks bounce the bars, snares gloss the highlights, hats glint the caps.
     var drumReactivity = DrumReactivity.off
+    /// 0-1: how long a falling bar's afterglow trails above it.
+    var afterglow: Double = 0
 
     /// The gloss lights most of the stage, so it keeps to the strobe cap.
     @State private var snareGloss = RateLimitedDrumPulse()
+    /// Recent bar heights, for the afterglow left where bars fell from.
+    @State private var trail = AfterglowTrail<BarHeights>()
 
     var barCount: Int { 32 }
 
     var body: some View {
-        // Ticks only to fade the beat and drum accents; spectrum updates redraw on their own.
-        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !isActive || beatReactivity <= 0)) { timeline in
+        // Ticks only to fade the beat and drum accents and the afterglow;
+        // spectrum updates redraw on their own.
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !isActive || (beatReactivity <= 0 && afterglow <= 0))) { timeline in
             let now = BeatClock.time(for: timeline.date)
             let flash = isActive ? beatReactivity * beat.flash(at: now) : 0
             let drums = drumReactivity.scaled(by: beatReactivity)
@@ -27,14 +32,16 @@ struct Y2KBarVisualizerView: View {
             let kick = isActive ? drums.kick * beat.kick.pulse(at: now) : 0
             let snare = isActive ? drums.snare * gloss : 0
             let hat = isActive ? drums.hat * beat.hat.pulse(at: now) : 0
+            let heights = BarHeights(spectrum: spectrum, count: barCount, volume: volume, sensitivity: sensitivity, kick: kick)
+            let echoes = trail.update(heights, at: now, amount: afterglow, isActive: isActive)
             Canvas { context, size in
-                draw(in: context, size: size, flash: flash, kick: kick, snare: snare, hat: hat)
+                draw(in: context, size: size, heights: heights, echoes: echoes, flash: flash, kick: kick, snare: snare, hat: hat)
             }
         }
         .background(Color.clear)
     }
 
-    private func draw(in context: GraphicsContext, size: CGSize, flash: Double, kick: Double, snare: Double, hat: Double) {
+    private func draw(in context: GraphicsContext, size: CGSize, heights: BarHeights, echoes: [AfterglowEcho<BarHeights>], flash: Double, kick: Double, snare: Double, hat: Double) {
         let w = size.width
         let h = size.height
         let s = size.visualizerScale
@@ -66,13 +73,12 @@ struct Y2KBarVisualizerView: View {
         context.fill(framePath, with: .color(.black.opacity(0.18)))
 
         let grad = Gradient(colors: theme.gradient)
+        drawAfterglow(in: context, echoes: echoes, live: heights, gradient: grad, gap: gap, barW: barW, maxBarH: maxBarH, baseY: baseY, scale: s)
+
         let gloss = max(flash, snare)
         var glints = Path()
         for i in 0..<barCount {
-            let specIdx = Int(Double(i)/Double(barCount) * Double(spectrum.count))
-            let amp = spectrum[min(specIdx, spectrum.count-1)]
-            let targetH = (CGFloat(amp) * maxBarH * CGFloat(sensitivity) * 0.95 + (volume * 14 + 6) * s) * CGFloat(1 + 0.12 * kick)
-            let barH = min(maxBarH, max(8 * s, targetH))
+            let barH = heights.height(of: i, maxBarH: maxBarH, scale: s)
             let x = gap + CGFloat(i) * (barW + gap)
             let y = baseY - barH
             let barRect = CGRect(x: x, y: y, width: barW, height: barH)
@@ -135,5 +141,63 @@ struct Y2KBarVisualizerView: View {
             yy += 4 * s
         }
         context.stroke(scanPath, with: .color(scanColor), lineWidth: 0.7 * s)
+    }
+
+    /// Where a bar has fallen from, the space it left glows in the bar's
+    /// colors and fades from the top down as the echoes age, with a faint
+    /// ghost of its cap. Bars that held or rose leave nothing. Drawn behind
+    /// the live bars.
+    private func drawAfterglow(in context: GraphicsContext, echoes: [AfterglowEcho<BarHeights>], live: BarHeights, gradient: Gradient, gap: CGFloat, barW: CGFloat, maxBarH: CGFloat, baseY: CGFloat, scale s: CGFloat) {
+        guard !echoes.isEmpty else { return }
+        let liveHeights = (0..<barCount).map { live.height(of: $0, maxBarH: maxBarH, scale: s) }
+        for echo in echoes {
+            var glow = context
+            glow.opacity = echo.fade
+            var bodies = Path()
+            var caps = Path()
+            for i in 0..<barCount {
+                let echoH = echo.frame.height(of: i, maxBarH: maxBarH, scale: s)
+                let liveH = liveHeights[i]
+                guard echoH > liveH + s else { continue }
+                let x = gap + CGFloat(i) * (barW + gap)
+                bodies.addRoundedRect(in: CGRect(x: x, y: baseY - echoH, width: barW, height: echoH - liveH), cornerSize: CGSize(width: barW * 0.32, height: barW * 0.32))
+                caps.addRoundedRect(in: CGRect(x: x, y: baseY - echoH - 8 * s, width: barW, height: 4 * s), cornerSize: CGSize(width: 2 * s, height: 2 * s))
+            }
+            guard !bodies.isEmpty else { continue }
+            let top = baseY - maxBarH
+            glow.fill(bodies, with: .linearGradient(gradient, startPoint: CGPoint(x: 0, y: top), endPoint: CGPoint(x: 0, y: baseY)))
+            // Lifted toward the top so it reads as light, not a dull copy.
+            glow.opacity = 0.18 * echo.fade
+            glow.fill(bodies, with: .color(.white))
+            glow.opacity = 0.5 * echo.fade
+            glow.fill(caps, with: .color(.white))
+        }
+    }
+}
+
+/// One frame's bar heights for the afterglow trail: the inputs that set them,
+/// so they can be redrawn at any stage size.
+private struct BarHeights {
+    var amplitudes: [CGFloat]
+    var volume: CGFloat
+    var sensitivity: Double
+    var kick: Double
+
+    init(spectrum: [CGFloat], count: Int, volume: CGFloat, sensitivity: Double, kick: Double) {
+        amplitudes = (0..<count).map { i -> CGFloat in
+            guard !spectrum.isEmpty else { return 0 }
+            let specIdx = Int(Double(i) / Double(count) * Double(spectrum.count))
+            return spectrum[min(specIdx, spectrum.count - 1)]
+        }
+        self.volume = volume
+        self.sensitivity = sensitivity
+        self.kick = kick
+    }
+
+    /// Bar `i`'s height on a stage whose tallest bar is `maxBarH`.
+    func height(of i: Int, maxBarH: CGFloat, scale s: CGFloat) -> CGFloat {
+        let amp = i < amplitudes.count ? amplitudes[i] : 0
+        let targetH = (amp * maxBarH * CGFloat(sensitivity) * 0.95 + (volume * 14 + 6) * s) * CGFloat(1 + 0.12 * kick)
+        return min(maxBarH, max(8 * s, targetH))
     }
 }

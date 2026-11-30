@@ -28,8 +28,16 @@ struct KaleidoscopeVisualizerView: View {
     var beatReactivity: Double = 0
     /// Kicks pump the mandala, snares flip the mirror, hats glint the tips.
     var drumReactivity = DrumReactivity.off
+    /// 0-1: how long the flying wedges' afterglow trails.
+    var afterglow: Double = 0
 
     @State private var system = KaleidoscopeSystem()
+    /// Recent frames, for the afterglow the wedges leave as they fly out.
+    /// Sparser than the light modes': the mandala is the heavier drawing.
+    @State private var trail = AfterglowTrail<KaleidoscopeEcho>(sampleInterval: 1.0 / 20)
+
+    /// Echoes glow at most this bright; the plus-lighter stacking adds up.
+    private static let afterglowStrength = 0.55
 
     /// Mirrored wedges around the center; sixteen rays with the centers.
     private static let sectors = 8
@@ -58,8 +66,9 @@ struct KaleidoscopeVisualizerView: View {
                 hat: isActive ? drums.hat * beat.hat.pulse(at: now) : 0,
                 hatHits: beat.hat
             )
+            let echoes = trail.update(KaleidoscopeEcho(frame: frame, kick: accents.kick, snare: accents.snare), at: now, amount: afterglow, isActive: isActive)
             Canvas { context, size in
-                draw(in: context, size: size, frame: frame, accents: accents, palette: palette)
+                draw(in: context, size: size, frame: frame, accents: accents, echoes: echoes, palette: palette)
             }
         }
         .background(Color.clear)
@@ -67,7 +76,7 @@ struct KaleidoscopeVisualizerView: View {
 
     // MARK: - Drawing
 
-    private func draw(in context: GraphicsContext, size: CGSize, frame: KaleidoscopeFrame, accents: KaleidoscopeDrumAccents, palette: ThemePalette) {
+    private func draw(in context: GraphicsContext, size: CGSize, frame: KaleidoscopeFrame, accents: KaleidoscopeDrumAccents, echoes: [AfterglowEcho<KaleidoscopeEcho>], palette: ThemePalette) {
         let w = size.width
         let h = size.height
         guard w > 0, h > 0 else { return }
@@ -86,6 +95,11 @@ struct KaleidoscopeVisualizerView: View {
 
         drawHaze(in: glow, center: center, reach: reach, frame: frame, palette: palette)
         drawRays(in: glow, center: center, reach: reach, scale: s, rotation: rotation, sector: sector, frame: frame, level: level, palette: palette)
+        for echo in echoes {
+            var faded = glow
+            faded.opacity = Self.afterglowStrength * echo.fade
+            drawRingEchoes(of: echo.frame, in: faded, center: center, reach: reach, scale: s, sector: sector, palette: palette)
+        }
         for ring in 0..<Self.ringCount {
             drawRing(ring, in: glow, center: center, reach: reach, scale: s, rotation: rotation, sector: sector, pump: pump, frame: frame, accents: accents, palette: palette)
         }
@@ -195,6 +209,37 @@ struct KaleidoscopeVisualizerView: View {
         }
     }
 
+    /// A past frame's rings, lighter than `drawRing`: each ring's wedge
+    /// outlines and note bars as one path apiece in the ring's color, so the
+    /// rings leave a trail toward the center as they fly out.
+    private func drawRingEchoes(of echo: KaleidoscopeEcho, in glow: GraphicsContext, center: CGPoint, reach: CGFloat, scale s: CGFloat, sector: Double, palette: ThemePalette) {
+        let frame = echo.frame
+        let rotation = frame.rotation + echo.snare * sector / 2
+        let pump = 1 + 0.06 * echo.kick + 0.04 * frame.flash
+        for ring in 0..<Self.ringCount {
+            let progress = (frame.zoom + Double(ring) / Double(Self.ringCount)).truncatingRemainder(dividingBy: 1)
+            let flight = pow(progress, 1.35)
+            let outer = reach * CGFloat(1.18 * flight * pump)
+            guard outer > 6 * s else { continue }
+            let inner = outer * 0.42
+            let fade = pow(max(0, sin(.pi * min(1, progress * 1.04))), 1.2)
+            guard fade > 0.02 else { continue }
+            var outlines = Path()
+            var bars = Path()
+            for k in 0..<Self.sectors {
+                let mid = rotation + Double(k) * sector
+                outlines.addPath(wedgePath(center: center, mid: mid, inner: inner, outer: outer, halfInner: sector * 0.46, halfOuter: sector * 0.33))
+                let slant = (k % 2 == 0 ? 1.0 : -1.0) * sector * 0.06
+                bars.move(to: point(center: center, angle: mid - slant, radius: inner * 0.92))
+                bars.addLine(to: point(center: center, angle: mid + slant, radius: inner + (outer - inner) * CGFloat(0.55 + 0.45 * frame.wedgeEnergies[k])))
+            }
+            let color = palette.sample((progress * 0.7 + frame.colorCycle).truncatingRemainder(dividingBy: 1)).color
+            let alpha = min(1, fade * (0.35 + 0.45 * frame.energy + 0.4 * frame.flash))
+            glow.stroke(outlines, with: .color(color.opacity(alpha * 0.8)), lineWidth: (1.1 + 1.3 * flight) * s)
+            glow.stroke(bars, with: .color(color.opacity(alpha * 0.6)), lineWidth: (4 + 7 * flight) * s)
+        }
+    }
+
     /// The clip's signature: a small white star where every ray meets,
     /// swelling on kicks and on the rate-limited beat flash.
     private func drawCenter(in glow: GraphicsContext, center: CGPoint, reach: CGFloat, scale s: CGFloat, rotation: Double, frame: KaleidoscopeFrame, accents: KaleidoscopeDrumAccents, palette: ThemePalette) {
@@ -250,6 +295,14 @@ private struct KaleidoscopeDrumAccents {
     var hat: Double
     /// Picks which wedge tips glint on the current hat.
     var hatHits: DrumHits
+}
+
+/// One past frame for the afterglow trail, with the drum accents that move
+/// the rings (the kick's pump, the snare's mirror flip).
+private struct KaleidoscopeEcho {
+    var frame: KaleidoscopeFrame
+    var kick: Double
+    var snare: Double
 }
 
 /// Immutable draw inputs for one frame, advanced by `KaleidoscopeSystem`.

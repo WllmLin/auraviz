@@ -35,8 +35,12 @@ struct TunnelVisualizerView: View {
     var beatReactivity: Double = 0
     /// Kicks punch the corridor, snares light the rails, hats spark corners.
     var drumReactivity = DrumReactivity.off
+    /// 0-1: how long the beat rings' afterglow trails as they fly past.
+    var afterglow: Double = 0
 
     @State private var system = TunnelSystem()
+    /// Recent frames, for the afterglow the lit beat rings leave behind.
+    @State private var trail = AfterglowTrail<TunnelEcho>()
 
     /// Box layers in flight along the tunnel, one spacing apart.
     static let ringCount = 24
@@ -94,8 +98,9 @@ struct TunnelVisualizerView: View {
                 hat: isActive ? drums.hat * beat.hat.pulse(at: now) : 0,
                 hatHits: beat.hat
             )
+            let echoes = trail.update(TunnelEcho(frame: frame, kick: accents.kick, snare: accents.snare), at: now, amount: afterglow, isActive: isActive)
             Canvas { context, size in
-                draw(in: context, size: size, frame: frame, accents: accents, palette: palette)
+                draw(in: context, size: size, frame: frame, accents: accents, echoes: echoes, palette: palette)
             }
         }
         .background(Color.clear)
@@ -103,20 +108,13 @@ struct TunnelVisualizerView: View {
 
     // MARK: - Drawing
 
-    private func draw(in context: GraphicsContext, size: CGSize, frame: TunnelFrame, accents: TunnelDrumAccents, palette: ThemePalette) {
+    private func draw(in context: GraphicsContext, size: CGSize, frame: TunnelFrame, accents: TunnelDrumAccents, echoes: [AfterglowEcho<TunnelEcho>], palette: ThemePalette) {
         let w = size.width
         let h = size.height
         guard w > 0, h > 0 else { return }
         let s = size.visualizerScale
-        // The vanishing point wanders slowly, so the tunnel seems to curve.
-        let center = CGPoint(
-            x: w / 2 + CGFloat(sin(frame.travel * 0.13)) * w * 0.02,
-            y: h / 2 + CGFloat(cos(frame.travel * 0.11)) * h * 0.02
-        )
-        // A hexagon of radius 1 at depth 1 spans the short side; kicks widen
-        // the field of view so every layer jumps toward the viewer.
-        let punch = 1 + 0.08 * accents.kick + 0.03 * frame.flash
-        let focal = 0.5 * min(w, h) * CGFloat(punch)
+        let center = Self.vanishingPoint(size: size, travel: frame.travel)
+        let focal = Self.focalLength(size: size, kick: accents.kick, flash: frame.flash)
         let colors = TunnelColors(palette: palette, hue: frame.hue)
         var glow = context
         glow.blendMode = .plusLighter
@@ -124,8 +122,77 @@ struct TunnelVisualizerView: View {
         solid.blendMode = .normal
 
         drawFlood(in: glow, size: size, center: center, frame: frame, colors: colors)
+        drawBeatRingEchoes(echoes, liveTravel: frame.travel, in: solid, size: size, scale: s, palette: palette)
         drawCorridor(glow: glow, solid: solid, center: center, focal: focal, scale: s, frame: frame, accents: accents, colors: colors)
         drawCore(in: glow, center: center, short: min(w, h), scale: s, frame: frame, accents: accents, colors: colors)
+    }
+
+    /// The vanishing point for a frame `travel` layers in: it wanders slowly,
+    /// so the tunnel seems to curve.
+    private static func vanishingPoint(size: CGSize, travel: Double) -> CGPoint {
+        CGPoint(
+            x: size.width / 2 + CGFloat(sin(travel * 0.13)) * size.width * 0.02,
+            y: size.height / 2 + CGFloat(cos(travel * 0.11)) * size.height * 0.02
+        )
+    }
+
+    /// A hexagon of radius 1 at depth 1 spans the short side; kicks widen
+    /// the field of view so every layer jumps toward the viewer.
+    private static func focalLength(size: CGSize, kick: Double, flash: Double) -> CGFloat {
+        let punch = 1 + 0.08 * kick + 0.03 * flash
+        return 0.5 * min(size.width, size.height) * CGFloat(punch)
+    }
+
+    /// Layer `k`'s rotation in a corridor rolled to `roll`: twisted a little
+    /// further than the layer before it, with a stable per-layer jitter.
+    private static func ringSpin(_ k: Int, roll: Double) -> Double {
+        roll + (Double(k) * twistPerRing).truncatingRemainder(dividingBy: 2 * .pi) + (hash(k, 41) - 0.5) * 0.08
+    }
+
+    /// The afterglow: past frames' lit beat rings — their front inner and
+    /// outer hexagons, where each was then — in the cool neon, so a ring
+    /// flying at the viewer leaves a trail of fading outlines behind it.
+    /// Rings that have barely moved, far down the corridor, are skipped so
+    /// their echoes don't pile up into a brighter copy. Drawn over the
+    /// flood and under the corridor, blended normally so overlapping echoes
+    /// never outshine the live ring.
+    private func drawBeatRingEchoes(_ echoes: [AfterglowEcho<TunnelEcho>], liveTravel live: Double, in solid: GraphicsContext, size: CGSize, scale s: CGFloat, palette: ThemePalette) {
+        for echo in echoes {
+            let frame = echo.frame.frame
+            guard !frame.beatRings.isEmpty else { continue }
+            let center = Self.vanishingPoint(size: size, travel: frame.travel)
+            let focal = Self.focalLength(size: size, kick: echo.frame.kick, flash: frame.flash)
+            let roll = frame.roll + 0.32 * echo.frame.snare
+            let color = TunnelColors(palette: palette, hue: frame.hue).cool[2].color
+            for ring in frame.beatRings {
+                let z = Self.nearDepth + (Double(ring.layer) - frame.travel) * Self.spacing
+                let liveZ = Self.nearDepth + (Double(ring.layer) - live) * Self.spacing
+                guard z > Self.clipDepth, liveZ < z else { continue }
+                // How far the ring has grown on screen since this echo.
+                let growth = CGFloat(Self.outerRadius / max(Self.clipDepth, liveZ) - Self.outerRadius / z) * focal
+                guard growth > 2 * s else { continue }
+                let fog = exp(-max(0, z - 0.6) / 3.2)
+                let fadeOut = Self.smoothstep(Self.nearDepth - 0.1, Self.nearDepth + 0.3, z)
+                let alpha = min(1, echo.fade * ring.strength * fog * fadeOut)
+                guard alpha > 0.02 else { continue }
+                let spin = Self.ringSpin(ring.layer, roll: roll)
+                var hexagons = Path()
+                for radius in [Self.innerRadius, Self.outerRadius] {
+                    let r = CGFloat(radius / z) * focal
+                    for (i, unit) in Self.hexagon.enumerated() {
+                        let p = CGPoint(
+                            x: center.x + CGFloat(unit.x * cos(spin) - unit.y * sin(spin)) * r,
+                            y: center.y + CGFloat(unit.x * sin(spin) + unit.y * cos(spin)) * r
+                        )
+                        if i == 0 { hexagons.move(to: p) } else { hexagons.addLine(to: p) }
+                    }
+                    hexagons.closeSubpath()
+                }
+                let width = min(6 * s, max(0.45 * s, CGFloat(0.5 * Self.tubeRadius / z) * focal)) * 2
+                solid.stroke(hexagons, with: .color(color.opacity(0.25 * alpha)), lineWidth: width * 3)
+                solid.stroke(hexagons, with: .color(color.opacity(0.7 * alpha)), lineWidth: width)
+            }
+        }
     }
 
     /// The clip's flood: on the lit beat the whole stage washes over in the
@@ -202,7 +269,7 @@ struct TunnelVisualizerView: View {
         /// Layer `k`'s rotation: twisted a little further than the layer
         /// before it, with a stable per-layer jitter.
         func spin(ofRing k: Int) -> Double {
-            roll + (Double(k) * Self.twistPerRing).truncatingRemainder(dividingBy: 2 * .pi) + (Self.hash(k, 41) - 0.5) * 0.08
+            Self.ringSpin(k, roll: roll)
         }
         func corners(spin: Double, radius: Double, depth z: Double) -> [TunnelPoint] {
             let c = cos(spin)
@@ -539,6 +606,14 @@ private struct TunnelDrumAccents {
 private struct TunnelBeatRing {
     var layer: Int
     var strength: Double
+}
+
+/// One past frame for the afterglow trail, with the drum accents that move
+/// the corridor (the kick's punch, the snare's roll jolt).
+private struct TunnelEcho {
+    var frame: TunnelFrame
+    var kick: Double
+    var snare: Double
 }
 
 /// Immutable draw inputs for one frame, advanced by `TunnelSystem`.

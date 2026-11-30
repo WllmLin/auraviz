@@ -31,6 +31,14 @@ struct BeatVisualizerView: View {
     var beatReactivity: Double = 0
     /// Kicks add shake, snares brighten the flood, hats jitter.
     var drumReactivity = DrumReactivity.off
+    /// 0-1: how long the shaking picture's afterglow ghosts linger.
+    var afterglow: Double = 0
+
+    /// Recent looks, for the ghosts the picture leaves as it shakes and
+    /// recolors. Sparse: every ghost is another full-stage picture.
+    @State private var trail = AfterglowTrail<BeatGhost>(sampleInterval: 1.0 / 12)
+    /// A fresh ghost's opacity over the live picture.
+    private static let ghostStrength = 0.4
 
     /// Shared so every stage layer, in the preview and the output, shakes
     /// and recolors together, and a crossfade doesn't show two images.
@@ -56,39 +64,58 @@ struct BeatVisualizerView: View {
                 isActive: isActive
             )
             let camera = DriftCamera.pose(at: now, isActive: isActive)
+            let color = colors.isEmpty ? Color.white : colors[look.colorIndex % colors.count]
+            let live = BeatGhost(look: look, camera: camera, color: color)
+            let echoes = trail.update(live, at: now, amount: afterglow, isActive: isActive)
             GeometryReader { proxy in
                 let size = proxy.size
-                let short = max(1, min(size.width, size.height))
-                let aspect = max(size.width, size.height) / short
-                let color = colors.isEmpty ? Color.white : colors[look.colorIndex % colors.count]
                 ZStack {
-                    // The slow drift camera inside the shake: drifted, the
-                    // picture still covers the stage, so the shake's cover
-                    // zoom keeps hiding the edges on top of it.
-                    picture(size: size, backdrop: backdrop)
-                        .driftCamera(camera)
-                        .scaleEffect(look.coverScale(aspect: aspect))
-                        .rotationEffect(.radians(look.rotation))
-                        .offset(x: look.offset.width * short, y: look.offset.height * short)
-                    // Hue and saturation from the theme color, light and dark
-                    // from the picture.
-                    Rectangle()
-                        .fill(color.opacity(BeatLook.maximumTint * look.tint))
-                        .blendMode(.color)
-                    // Lifts the shadows too, so a dark image still turns the color.
-                    Rectangle()
-                        .fill(color.opacity(look.glow))
-                        .blendMode(.screen)
+                    shot(live, size: size, backdrop: backdrop)
+                    // The afterglow: where the picture was, oldest first,
+                    // over the live one. Holding still, a ghost lines up
+                    // with the picture and changes nothing.
+                    ForEach(Array(echoes.enumerated()), id: \.offset) { _, echo in
+                        shot(echo.frame, size: size, backdrop: backdrop)
+                            .opacity(Self.ghostStrength * echo.fade)
+                    }
                 }
                 .frame(width: size.width, height: size.height)
-                // Keeps the tint blends inside the image, not on what's behind it.
-                .compositingGroup()
                 .clipped()
             }
         }
         .allowsHitTesting(false)
         // The background control already names the image.
         .accessibilityHidden(true)
+    }
+
+    /// The picture as `ghost` holds it: drifted, shaken, twisted, punched in
+    /// and tinted.
+    private func shot(_ ghost: BeatGhost, size: CGSize, backdrop: [Color]) -> some View {
+        let look = ghost.look
+        let short = max(1, min(size.width, size.height))
+        let aspect = max(size.width, size.height) / short
+        return ZStack {
+            // The slow drift camera inside the shake: drifted, the
+            // picture still covers the stage, so the shake's cover
+            // zoom keeps hiding the edges on top of it.
+            picture(size: size, backdrop: backdrop)
+                .driftCamera(ghost.camera)
+                .scaleEffect(look.coverScale(aspect: aspect))
+                .rotationEffect(.radians(look.rotation))
+                .offset(x: look.offset.width * short, y: look.offset.height * short)
+            // Hue and saturation from the theme color, light and dark
+            // from the picture.
+            Rectangle()
+                .fill(ghost.color.opacity(BeatLook.maximumTint * look.tint))
+                .blendMode(.color)
+            // Lifts the shadows too, so a dark image still turns the color.
+            Rectangle()
+                .fill(ghost.color.opacity(look.glow))
+                .blendMode(.screen)
+        }
+        .frame(width: size.width, height: size.height)
+        // Keeps the tint blends inside the image, not on what's behind it.
+        .compositingGroup()
     }
 
     /// The image filling the stage, or a dark theme wash until one is chosen.
@@ -118,6 +145,14 @@ struct BeatVisualizerView: View {
                 .frame(width: size.width, height: size.height)
         }
     }
+}
+
+/// How the picture sat at one moment, for the afterglow ghosts: its shake
+/// and tint, the drift camera's framing and the flood color.
+private struct BeatGhost {
+    var look: BeatLook
+    var camera: DriftPose
+    var color: Color
 }
 
 /// The latest beat hit as Beat mode sees it.

@@ -12,8 +12,14 @@ struct CircularVisualizerView: View {
     var beatReactivity: Double = 0
     /// Kicks fire the shockwave, snares flare the rim, hats twinkle the LED ring.
     var drumReactivity = DrumReactivity.off
+    /// 0-1: how long the bar tips' afterglow streaks trail.
+    var afterglow: Double = 0
 
     @State private var barRotation = BeatSyncedPhase()
+    /// Recent bar lengths and rotation, for the tips' afterglow streaks.
+    @State private var trail = AfterglowTrail<CircleBars>()
+
+    private static let barCount = 72
 
     var body: some View {
         let palette = NeonPalette(theme: theme)
@@ -35,6 +41,15 @@ struct CircularVisualizerView: View {
             let punch = beatPunch(age: beatAge)
             let glowBoost = beatGlow(at: now, age: beatAge)
             let drums = drumAccents(at: now)
+            // Kick-driven breathing; a gentler volume swell keeps the
+            // detailed core readable instead of constantly resizing.
+            let pulse = 1.0 + Double(volume) * 0.18 + flash * 0.06 + punch + sin(t*2.2)*0.015
+            let bars = CircleBars(
+                rotation: rotation,
+                pulse: pulse,
+                amplitudes: (0..<Self.barCount).map { circularAmplitude(at: $0, barCount: Self.barCount) }
+            )
+            let echoes = trail.update(bars, at: now, amount: afterglow, isActive: isActive)
             Canvas { context, size in
                 let w = size.width
                 let h = size.height
@@ -45,9 +60,6 @@ struct CircularVisualizerView: View {
                 let available = min(w, h) / 2 - 18 * s
                 guard available > 40 else { return }
                 let baseRadius = available * 0.38
-                // Kick-driven breathing; a gentler volume swell keeps the
-                // detailed core readable instead of constantly resizing.
-                let pulse = 1.0 + Double(volume) * 0.18 + flash * 0.06 + punch + sin(t*2.2)*0.015
                 let radius = baseRadius * pulse
 
                 // soft glow behind
@@ -58,17 +70,14 @@ struct CircularVisualizerView: View {
 
                 drawNeonCore(in: context, center: center, radius: radius, baseRadius: baseRadius, scale: s, time: t, beatPhase: beatPhase, flash: flash, glowBoost: glowBoost, drums: drums, palette: palette)
 
+                drawAfterglow(in: context, echoes: echoes, live: bars, center: center, available: available, baseRadius: baseRadius, scale: s)
+
                 // radial bars
-                let count = 72
-                let barMax = available * 0.42
+                let count = Self.barCount
                 for i in 0..<count {
                     let angle = (Double(i)/Double(count) * 2 * .pi) - .pi/2 + rotation
-                    let amp = circularAmplitude(at: i, barCount: count)
-                    let innerR = radius + 6 * s
-                    // Clamp so high sensitivity saturates instead of clipping.
-                    let maxLen = max(8 * s, available - innerR - 12 * s)
-                    let len = min(barMax * Double(amp) * sensitivity * 0.95 + 6 * s, maxLen)
-                    let outerR = innerR + len
+                    let amp = bars.amplitudes[i]
+                    let (innerR, outerR) = barSpan(of: i, in: bars, available: available, baseRadius: baseRadius, scale: s)
                     let x1 = center.x + cos(angle) * innerR
                     let y1 = center.y + sin(angle) * innerR
                     let x2 = center.x + cos(angle) * outerR
@@ -118,6 +127,57 @@ struct CircularVisualizerView: View {
             }
         }
         .background(Color.clear)
+    }
+
+    /// Bar `i`'s inner and outer radius in `bars`, on a stage with
+    /// `available` points from the center to the composition's edge.
+    private func barSpan(of i: Int, in bars: CircleBars, available: Double, baseRadius: Double, scale s: Double) -> (inner: Double, outer: Double) {
+        let innerR = baseRadius * bars.pulse + 6 * s
+        let amp = i < bars.amplitudes.count ? Double(bars.amplitudes[i]) : 0
+        // Clamp so high sensitivity saturates instead of clipping.
+        let maxLen = max(8 * s, available - innerR - 12 * s)
+        let len = min(available * 0.42 * amp * sensitivity * 0.95 + 6 * s, maxLen)
+        return (innerR, innerR + len)
+    }
+
+    /// Where a bar has pulled back from, a streak in its color glows from
+    /// the live tip out to where the tip was, at the angle it was at, with a
+    /// fading ghost of the tip dot, so falling bars and the ring's turn
+    /// leave light behind. Bars that held or grew leave nothing. Drawn
+    /// behind the live bars.
+    private func drawAfterglow(in context: GraphicsContext, echoes: [AfterglowEcho<CircleBars>], live: CircleBars, center: CGPoint, available: Double, baseRadius: Double, scale s: Double) {
+        guard !echoes.isEmpty, !theme.gradient.isEmpty else { return }
+        let count = Self.barCount
+        let liveOuter = (0..<count).map { barSpan(of: $0, in: live, available: available, baseRadius: baseRadius, scale: s).outer }
+        // Bars share a few colors, so the streaks batch by color.
+        let colorCount = theme.gradient.count
+        for echo in echoes {
+            var streaks = [Path](repeating: Path(), count: colorCount)
+            var tips = Path()
+            for i in 0..<count {
+                let outer = barSpan(of: i, in: echo.frame, available: available, baseRadius: baseRadius, scale: s).outer
+                guard outer > liveOuter[i] + s else { continue }
+                let angle = (Double(i) / Double(count) * 2 * .pi) - .pi / 2 + echo.frame.rotation
+                let direction = CGPoint(x: cos(angle), y: sin(angle))
+                let from = CGPoint(x: center.x + direction.x * liveOuter[i], y: center.y + direction.y * liveOuter[i])
+                let to = CGPoint(x: center.x + direction.x * outer, y: center.y + direction.y * outer)
+                let colorIndex = Int((Double(i) / Double(count) * Double(colorCount - 1)).rounded())
+                streaks[colorIndex].move(to: from)
+                streaks[colorIndex].addLine(to: to)
+                let tip = 3.2 * s
+                tips.addEllipse(in: CGRect(x: to.x - tip / 2, y: to.y - tip / 2, width: tip, height: tip))
+            }
+            var glow = context
+            glow.opacity = echo.fade
+            for (index, streak) in streaks.enumerated() where !streak.isEmpty {
+                let color = theme.gradient[index]
+                glow.stroke(streak, with: .color(color.opacity(0.18)), lineWidth: 9 * s)
+                glow.stroke(streak, with: .color(color.opacity(0.7)), lineWidth: 3.2 * s)
+            }
+            if !tips.isEmpty {
+                glow.fill(tips, with: .color(.white.opacity(0.6)))
+            }
+        }
     }
 
     private func beatFlash(at time: TimeInterval) -> Double {
@@ -298,6 +358,15 @@ struct CircularVisualizerView: View {
         let sharedPulse = min(1, max(0, volume))
         return min(1, compressedEnergy * 0.82 + sharedPulse * 0.30)
     }
+}
+
+/// One frame's radial bars for the afterglow trail: their turn, the core's
+/// breathing that sets where they start, and each bar's amplitude, so they
+/// can be redrawn at any stage size.
+private struct CircleBars {
+    var rotation: Double
+    var pulse: Double
+    var amplitudes: [CGFloat]
 }
 
 /// One frame's drum accents, already scaled by the reactivity.

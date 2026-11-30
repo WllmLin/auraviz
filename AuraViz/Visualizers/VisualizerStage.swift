@@ -20,6 +20,9 @@ struct VisualizerStage: View {
     var beatBackground: CGImage? = nil
     /// Whether that picture keeps its proportions or stretches to the stage.
     var beatBackgroundFit: BeatBackgroundFit = .fill
+    /// The Afterglow slider, 0-1: how long the visualizer's moving parts
+    /// trail (see `Afterglow`).
+    var afterglow: Double = 0
 
     var body: some View {
         ZStack {
@@ -55,18 +58,19 @@ struct VisualizerStage: View {
                 isActive: audio.isRunning,
                 beat: audio.beat,
                 beatReactivity: audio.beatReactivity,
-                drumReactivity: drums
+                drumReactivity: drums,
+                afterglow: afterglow
             )
         case .waves:
-            WaveVisualizerView(spectrum: audio.spectrum, waveform: audio.waveform, volume: audio.volume, theme: theme, sensitivity: audio.sensitivity, isActive: audio.isRunning, beat: audio.beat, beatReactivity: audio.beatReactivity, drumReactivity: drums)
+            WaveVisualizerView(spectrum: audio.spectrum, waveform: audio.waveform, volume: audio.volume, theme: theme, sensitivity: audio.sensitivity, isActive: audio.isRunning, beat: audio.beat, beatReactivity: audio.beatReactivity, drumReactivity: drums, afterglow: afterglow)
         case .y2k:
-            Y2KBarVisualizerView(spectrum: audio.spectrum, volume: audio.volume, theme: theme, sensitivity: audio.sensitivity, isActive: audio.isRunning, beat: audio.beat, beatReactivity: audio.beatReactivity, drumReactivity: drums)
+            Y2KBarVisualizerView(spectrum: audio.spectrum, volume: audio.volume, theme: theme, sensitivity: audio.sensitivity, isActive: audio.isRunning, beat: audio.beat, beatReactivity: audio.beatReactivity, drumReactivity: drums, afterglow: afterglow)
         case .tunnel:
-            TunnelVisualizerView(spectrum: audio.spectrum, volume: audio.volume, theme: theme, sensitivity: audio.sensitivity, isActive: audio.isRunning, beat: audio.beat, beatReactivity: audio.beatReactivity, drumReactivity: drums)
+            TunnelVisualizerView(spectrum: audio.spectrum, volume: audio.volume, theme: theme, sensitivity: audio.sensitivity, isActive: audio.isRunning, beat: audio.beat, beatReactivity: audio.beatReactivity, drumReactivity: drums, afterglow: afterglow)
         case .beat:
-            BeatVisualizerView(image: beatBackground, fit: beatBackgroundFit, volume: audio.volume, theme: theme, isActive: audio.isRunning, beat: audio.beat, beatReactivity: audio.beatReactivity, drumReactivity: drums)
+            BeatVisualizerView(image: beatBackground, fit: beatBackgroundFit, volume: audio.volume, theme: theme, isActive: audio.isRunning, beat: audio.beat, beatReactivity: audio.beatReactivity, drumReactivity: drums, afterglow: afterglow)
         case .kaleidoscope:
-            KaleidoscopeVisualizerView(spectrum: audio.spectrum, volume: audio.volume, theme: theme, sensitivity: audio.sensitivity, isActive: audio.isRunning, beat: audio.beat, beatReactivity: audio.beatReactivity, drumReactivity: drums)
+            KaleidoscopeVisualizerView(spectrum: audio.spectrum, volume: audio.volume, theme: theme, sensitivity: audio.sensitivity, isActive: audio.isRunning, beat: audio.beat, beatReactivity: audio.beatReactivity, drumReactivity: drums, afterglow: afterglow)
         }
     }
 }
@@ -269,6 +273,77 @@ extension View {
     }
 }
 
+/// The afterglow trail: each mode keeps a short history of its moving parts
+/// (falling bars, bar tips, wave lines, wedges, beat rings, the Beat
+/// picture's shake) and redraws the recent past under or over the live
+/// frame, fading out with age, so whatever moves leaves a glowing trail
+/// while anything holding still shows no trail at all. `amount` (0...1, the
+/// Afterglow slider) sets how long the trail lasts; 0 turns it off.
+enum Afterglow {
+    /// How long the trail lasts at full amount.
+    static let maximumLength: TimeInterval = 0.45
+    /// Gap between recorded echoes for light drawing; heavier modes record
+    /// more sparsely (see `AfterglowTrail.init(sampleInterval:)`).
+    static let sampleInterval: TimeInterval = 1.0 / 30
+
+    /// How long the trail lasts at `amount`.
+    static func length(for amount: Double) -> TimeInterval {
+        guard amount.isFinite else { return 0 }
+        return maximumLength * min(1, max(0, amount))
+    }
+
+    /// 1 for an echo `age` seconds old at the start of a `length` trail,
+    /// easing to 0 at its end, quickly at first like a phosphor's decay.
+    static func fade(age: TimeInterval, length: TimeInterval) -> Double {
+        guard length > 0, age >= 0, age < length else { return 0 }
+        let remaining = 1 - age / length
+        return remaining * remaining
+    }
+}
+
+/// One past frame of a mode's moving parts and how strongly it still glows.
+struct AfterglowEcho<Frame> {
+    var frame: Frame
+    /// 1 fresh, falling to 0 at the end of the trail.
+    var fade: Double
+}
+
+/// A visualizer's recent frames for the afterglow trail. A class so it can
+/// record inside a `TimelineView` update without invalidating SwiftUI state;
+/// several updates in the same frame record once.
+final class AfterglowTrail<Frame> {
+    private let sampleInterval: TimeInterval
+    private var samples: [(time: TimeInterval, frame: Frame)] = []
+
+    init(sampleInterval: TimeInterval = Afterglow.sampleInterval) {
+        self.sampleInterval = sampleInterval
+    }
+
+    /// Records `frame` as the live frame at `now` (while active, at most one
+    /// per sample interval) and returns the earlier frames still glowing,
+    /// oldest first. The live frame itself is never returned; the caller
+    /// draws it as usual.
+    func update(_ frame: Frame, at now: TimeInterval, amount: Double, isActive: Bool) -> [AfterglowEcho<Frame>] {
+        let length = Afterglow.length(for: amount)
+        guard length > 0, now.isFinite else {
+            samples.removeAll()
+            return []
+        }
+        // The clock went back (a new session): the old trail doesn't belong.
+        if let last = samples.last, now < last.time {
+            samples.removeAll()
+        }
+        if isActive, samples.last.map({ now - $0.time >= sampleInterval }) ?? true {
+            samples.append((time: now, frame: frame))
+        }
+        samples.removeAll { now - $0.time >= length }
+        return samples.compactMap { sample -> AfterglowEcho<Frame>? in
+            let fade = Afterglow.fade(age: now - sample.time, length: length)
+            return now > sample.time && fade > 0.01 ? AfterglowEcho(frame: sample.frame, fade: fade) : nil
+        }
+    }
+}
+
 extension ColorTheme {
     /// Up to three of the theme's colors, skipping near-black ones that would
     /// vanish on the dark stage.
@@ -317,7 +392,7 @@ struct PerformanceStage: View {
             let effect = StageLayerEffect(handoff: handoff, progress: progress, isIncoming: isIncoming)
             // Both layers show the current lyrics and images, so a
             // transition only recolors the lyrics.
-            VisualizerStage(audio: audio, mode: look.mode, theme: look.theme, framesPerSecond: look.framesPerSecond, lyrics: performance.stageLyrics, lyricsFont: performance.overlayFont, images: imageOverlays.stageOverlays, isShowingImages: imageOverlays.isEnabled, beatBackground: imageOverlays.beatBackgroundImage, beatBackgroundFit: imageOverlays.beatBackgroundFit)
+            VisualizerStage(audio: audio, mode: look.mode, theme: look.theme, framesPerSecond: look.framesPerSecond, lyrics: performance.stageLyrics, lyricsFont: performance.overlayFont, images: imageOverlays.stageOverlays, isShowingImages: imageOverlays.isEnabled, beatBackground: imageOverlays.beatBackgroundImage, beatBackgroundFit: imageOverlays.beatBackgroundFit, afterglow: performance.afterglow)
                 .scaleEffect(effect.scale)
                 .visualEffect { content, proxy in
                     content.offset(x: effect.offset * proxy.size.width)

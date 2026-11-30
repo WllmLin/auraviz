@@ -24,6 +24,9 @@ final class PerformanceState: ObservableObject {
     /// The film grain's travel; 0 turns the finish off.
     static let filmGrainRange = 0.0...1.0
     static let defaultFilmGrain = 0.5
+    /// The afterglow's travel; 0 turns the trails off.
+    static let afterglowRange = 0.0...1.0
+    static let defaultAfterglow = 0.5
 
     /// Set directly, these cut. Mode switches and preset recalls go through
     /// `show(_:clock:)` to use the chosen transition and quantize.
@@ -69,6 +72,11 @@ final class PerformanceState: ObservableObject {
     /// preview and output. 0 turns it off.
     @Published var filmGrain = PerformanceState.defaultFilmGrain {
         didSet { UserDefaults.standard.set(filmGrain, forKey: SettingsKey.filmGrain) }
+    }
+    /// Length and strength of the fading trails every mode's moving parts
+    /// leave behind (see `Afterglow`), preview and output. 0 turns it off.
+    @Published var afterglow = PerformanceState.defaultAfterglow {
+        didSet { UserDefaults.standard.set(afterglow, forKey: SettingsKey.afterglow) }
     }
     /// `BeatClock.now` of the most recent strobe flash.
     @Published private(set) var strobeFlashTime: TimeInterval = -.infinity
@@ -165,6 +173,7 @@ final class PerformanceState: ObservableObject {
         }
         outputBrightness = defaults.double(forKey: SettingsKey.outputBrightness, in: Self.outputBrightnessRange) ?? outputBrightness
         filmGrain = defaults.double(forKey: SettingsKey.filmGrain, in: Self.filmGrainRange) ?? filmGrain
+        afterglow = defaults.double(forKey: SettingsKey.afterglow, in: Self.afterglowRange) ?? afterglow
     }
 
     func cycleTheme(by offset: Int) {

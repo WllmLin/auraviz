@@ -53,7 +53,9 @@ check("orbs transformed before drawing", -1 < i_scale < i_draw)
 
 # Beat: the drift sits inside the shake, so the cover zoom still hides edges.
 check("beat uses the camera", "DriftCamera.pose(at: now, isActive: isActive)" in beat)
-m = re.search(r"picture\(size: size, backdrop: backdrop\)\s*\.driftCamera\(camera\)\s*\.scaleEffect\(look\.coverScale", beat)
+# (The afterglow draws the live picture and its ghosts through one helper,
+# each with its own recorded camera pose.)
+m = re.search(r"picture\(size: size, backdrop: backdrop\)\s*\.driftCamera\((?:ghost\.)?camera\)\s*\.scaleEffect\(look\.coverScale", beat)
 check("beat drift inside the shake", m is not None)
 
 # Foreground stays put.

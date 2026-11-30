@@ -8,6 +8,18 @@ private struct WaveEchoFrame {
     var volume: CGFloat
 }
 
+/// One frame of the live wave for the afterglow trail: what shapes its three
+/// lines, so they can be redrawn at any stage size.
+private struct WaveGlowFrame {
+    /// Low, mid and high slices of the spectrum.
+    var slices: [[CGFloat]]
+    var volume: CGFloat
+    /// The live wave's phase, for its idle sine.
+    var time: Double
+    var lifts: [CGFloat]
+    var shimmer: CGFloat
+}
+
 struct WaveVisualizerView: View {
     var spectrum: [CGFloat]
     /// Retained for API compatibility; the curve shape now comes from `spectrum` regions.
@@ -21,10 +33,15 @@ struct WaveVisualizerView: View {
     var beatReactivity: Double = 0
     /// Kicks lift the low layer, snares jolt the mid layer, hats shimmer the high layer.
     var drumReactivity = DrumReactivity.off
+    /// 0-1: how long the live wave lines' afterglow lingers.
+    var afterglow: Double = 0
 
     /// Last ~30 published spectrum frames (oldest first), driving the fading echo lines.
     @State private var echoHistory: [WaveEchoFrame] = []
     @State private var wavePhase = BeatSyncedPhase()
+    /// Recent live wave shapes, for the afterglow the bright lines leave as
+    /// they move. Sparse: each echo is three full curves.
+    @State private var trail = AfterglowTrail<WaveGlowFrame>(sampleInterval: 1.0 / 15)
 
     private static let historyLimit = 30
     private static let maxEchoesDrawn = 10
@@ -53,8 +70,13 @@ struct WaveVisualizerView: View {
             let kick = isActive ? CGFloat(drums.kick * beat.kick.pulse(at: now)) : 0
             let snare = isActive ? CGFloat(drums.snare * beat.snare.pulse(at: now)) : 0
             let hat = isActive ? CGFloat(drums.hat) * beat.hat.envelope(at: now) : 0
+            let lifts = [min(1, bassKick + 0.6 * kick), snare, 0]
+            let echoes = trail.update(
+                WaveGlowFrame(slices: Self.layerSlices(spectrum), volume: volume, time: t, lifts: lifts, shimmer: hat),
+                at: now, amount: afterglow, isActive: isActive
+            )
             Canvas { context, size in
-                draw(in: &context, size: size, time: t, lifts: [min(1, bassKick + 0.6 * kick), snare, 0], shimmer: hat)
+                draw(in: &context, size: size, time: t, lifts: lifts, shimmer: hat, afterglow: echoes)
             }
         }
         .background(Color.clear)
@@ -69,7 +91,7 @@ struct WaveVisualizerView: View {
     ///   - lifts: Per-layer jump, 0-1: the low layer with the bass and kicks,
     ///     the mid layer with snares.
     ///   - shimmer: Hat activity, 0-1, rippling the high layer.
-    private func draw(in context: inout GraphicsContext, size: CGSize, time t: Double, lifts: [CGFloat], shimmer: CGFloat) {
+    private func draw(in context: inout GraphicsContext, size: CGSize, time t: Double, lifts: [CGFloat], shimmer: CGFloat, afterglow: [AfterglowEcho<WaveGlowFrame>]) {
         let w = size.width
         let h = size.height
         let s = size.visualizerScale
@@ -95,11 +117,7 @@ struct WaveVisualizerView: View {
 
         // Each layer owns one spectrum region; its curve is that region's bands
         // mapped across the width (mirrored around center) via Catmull-Rom.
-        let slices = [
-            Self.regionSlice(spectrum, Self.lowRange),
-            Self.regionSlice(spectrum, Self.midRange),
-            Self.regionSlice(spectrum, Self.highRange),
-        ]
+        let slices = Self.layerSlices(spectrum)
         let colors = [g[0], g.count > 1 ? g[1] : g[0], g.last ?? g[0]]
         let baseYs = [centerY, centerY + 6 * s, centerY - 6 * s]
         // Keep the curve's segments short on wide outputs.
@@ -107,6 +125,25 @@ struct WaveVisualizerView: View {
 
         // Fading echo trails behind the live wave.
         drawEchoes(in: &context, width: w, scale: s, baseYs: baseYs, colors: colors, maxAmplitude: maxAmplitude)
+
+        // The live lines' afterglow, between the echoes and the live waves.
+        for echo in afterglow {
+            var glow = context
+            glow.opacity = 0.7 * echo.fade
+            let frame = echo.frame
+            let points = max(Self.echoPoints, Int(w / 8))
+            for idx in 0..<3 {
+                let slice = frame.slices[idx]
+                let path = wavePath(
+                    slice: slice, baseY: baseYs[idx],
+                    amplitude: amplitude(for: slice, volume: frame.volume, layerIndex: idx, scale: s, maxAmplitude: maxAmplitude),
+                    width: w, scale: s, points: points, time: frame.time, layerIndex: idx,
+                    lift: frame.lifts[idx] * liftScales[idx] * h, ripple: idx == 2 ? frame.shimmer : 0
+                )
+                glow.stroke(path, with: .color(colors[idx].opacity(0.16)), lineWidth: 8 * s)
+                glow.stroke(path, with: .color(colors[idx].opacity(0.6)), lineWidth: 2 * s)
+            }
+        }
 
         // Live layered waves with fill + glow + white core.
         for idx in 0..<3 {
@@ -303,6 +340,11 @@ struct WaveVisualizerView: View {
     }
 
     // MARK: - Echo history
+
+    /// The low, mid and high layers' slices of `spectrum`.
+    private static func layerSlices(_ spectrum: [CGFloat]) -> [[CGFloat]] {
+        [regionSlice(spectrum, lowRange), regionSlice(spectrum, midRange), regionSlice(spectrum, highRange)]
+    }
 
     private func pushEchoFrame(spectrum: [CGFloat], volume: CGFloat) {
         echoHistory.append(WaveEchoFrame(

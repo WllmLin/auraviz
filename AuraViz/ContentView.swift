@@ -693,6 +693,8 @@ struct ContentView: View {
 
             filmGrainControl
 
+            afterglowControl
+
             if isBeatModeSelected {
                 beatBackgroundControl
             }
@@ -845,6 +847,28 @@ struct ContentView: View {
                 .accessibilityLabel("Film grain")
                 .accessibilityValue(String(format: "%.0f percent", performance.filmGrain * 100))
             Text(String(format: "%.0f%%", performance.filmGrain * 100))
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.6))
+                .frame(width: 36, alignment: .trailing)
+            Spacer()
+        }
+    }
+
+    /// Length of the fading trails every mode's moving parts leave behind,
+    /// preview and output together.
+    private var afterglowControl: some View {
+        HStack(spacing: 10) {
+            Label("Afterglow", systemImage: "sparkles")
+                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .foregroundStyle(.white.opacity(0.85))
+            ControlSlider(value: $performance.afterglow, in: PerformanceState.afterglowRange,
+                          default: PerformanceState.defaultAfterglow, format: Self.percent)
+                .tint(.purple)
+                .frame(maxWidth: 260)
+                .help("Fading trails behind every mode's moving parts — falling bars, bar tips, waves, wedges, beat rings and the Beat picture's shake — on the output and preview. Higher is longer. 0% turns it off.")
+                .accessibilityLabel("Afterglow")
+                .accessibilityValue(String(format: "%.0f percent", performance.afterglow * 100))
+            Text(String(format: "%.0f%%", performance.afterglow * 100))
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .foregroundStyle(.white.opacity(0.6))
                 .frame(width: 36, alignment: .trailing)

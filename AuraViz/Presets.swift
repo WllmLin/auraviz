@@ -25,6 +25,7 @@ enum SettingsKey {
     static let beatBackgroundFit = "beatBackgroundFit"
     static let outputBrightness = "outputBrightness"
     static let filmGrain = "filmGrain"
+    static let afterglow = "afterglow"
 }
 
 extension UserDefaults {
